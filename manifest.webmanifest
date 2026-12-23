@@ -1,0 +1,23 @@
+{
+  "name": "Sổ Thu Chi - Quản lý tài chính cá nhân",
+  "short_name": "Sổ Thu Chi",
+  "description": "Ghi chép thu chi, ví, ngân sách, sổ nợ và báo cáo tài chính cá nhân.",
+  "lang": "vi",
+  "id": "./",
+  "start_url": "./#overview",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f4f6f8",
+  "theme_color": "#16a34a",
+  "categories": ["finance", "productivity"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Thêm giao dịch", "short_name": "Thêm", "url": "./?action=new#transactions", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Báo cáo", "url": "./#reports", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
+  ]
+}
