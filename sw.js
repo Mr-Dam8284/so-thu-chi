@@ -1,6 +1,6 @@
 /* Service worker cho Sổ Thu Chi: cho app chạy offline.
    Khi sửa index.html và đưa lên lại, hãy tăng VERSION để điện thoại nhận bản mới. */
-const VERSION = 'sothuchi-v1';
+const VERSION = 'sothuchi-v2';
 const CORE = [
   './', './index.html', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png',

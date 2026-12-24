@@ -107,7 +107,16 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 .seg input:focus-visible+span{outline:2px solid var(--accent)}
 .err{color:var(--expense);font-size:13px;margin:0 0 8px}
 .chart-box{position:relative;height:260px}
-.legend .item{cursor:default}
+.item.static{cursor:default}.item.static:hover{background:transparent}
+.item.child{padding-left:44px;border-bottom-style:dashed}
+.item .em.sm{width:30px;height:30px;font-size:16px}
+.caret,.caret-btn{width:24px;flex:none;text-align:center;color:var(--muted);font-size:17px}
+.caret-btn{border:0;background:transparent;height:30px;border-radius:6px;cursor:pointer;padding:0}
+.caret-btn:not([disabled]):hover{background:var(--border);color:var(--text)}
+.caret-btn[disabled]{cursor:default}
+a.link,.card h3 a{color:var(--accent);cursor:pointer;text-decoration:none;font-size:13px;font-weight:500}
+.cap-main{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+@media (max-width:760px){.cap-main{grid-template-columns:1fr}}
 .pill{display:inline-block;font-size:11px;padding:2px 8px;border-radius:99px;background:var(--surface2);color:var(--muted);margin-left:6px;font-weight:500}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(20px);background:var(--text);color:var(--bg);padding:10px 16px;border-radius:10px;opacity:0;transition:.25s;pointer-events:none;z-index:50;max-width:calc(100vw - 32px)}
 #toast.show{opacity:1;transform:translateX(-50%)}
@@ -184,10 +193,29 @@ const FREQ = { daily: 'Hằng ngày', weekly: 'Hằng tuần', monthly: 'Hằng 
 const TYPE_LABEL = { expense: 'Khoản chi', income: 'Khoản thu', debt: 'Vay / Nợ' };
 const PALETTE = ['#2563eb', '#16a34a', '#dc2626', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#ea580c', '#4f46e5', '#0d9488', '#a16207'];
 
+// Danh mục con mặc định: [id, tên, biểu tượng, id danh mục cha]
+const DEFAULT_SUBS = [
+  ['c_food_market', 'Đi chợ / Siêu thị', '🛒', 'c_food'], ['c_food_cafe', 'Cà phê', '☕', 'c_food'], ['c_food_restaurant', 'Nhà hàng', '🍽️', 'c_food'],
+  ['c_move_fuel', 'Xăng xe', '⛽', 'c_move'], ['c_move_parking', 'Gửi xe', '🅿️', 'c_move'], ['c_move_taxi', 'Taxi / Grab', '🚕', 'c_move'],
+  ['c_bill_elec', 'Điện', '⚡', 'c_bill'], ['c_bill_water', 'Nước', '🚰', 'c_bill'], ['c_bill_net', 'Internet', '🌐', 'c_bill'], ['c_bill_phone', 'Điện thoại', '📱', 'c_bill'],
+  ['c_shop_clothes', 'Quần áo', '👕', 'c_shop'], ['c_shop_devices', 'Đồ điện tử', '💻', 'c_shop'],
+  ['c_health_doctor', 'Khám bệnh', '🩺', 'c_health'], ['c_health_medicine', 'Thuốc', '💊', 'c_health'],
+  ['c_salary_main', 'Lương chính', '💼', 'c_salary'], ['c_salary_ot', 'Làm thêm', '⏱️', 'c_salary'],
+  ['c_interest_bank', 'Lãi tiết kiệm', '🏦', 'c_interest']
+];
+function addDefaultSubs(s) {
+  for (const [id, name, icon, parentId] of DEFAULT_SUBS) {
+    const p = s.categories.find(c => c.id === parentId);
+    if (p && !p.parentId && !s.categories.some(c => c.id === id)) s.categories.push({ id, name, icon, type: p.type, parentId });
+  }
+}
 function defaultState() {
+  const s = defaultStateBase(); addDefaultSubs(s); return s;
+}
+function defaultStateBase() {
   const c = (id, name, icon, type, kind) => ({ id, name, icon, type, ...(kind ? { kind } : {}) });
   return {
-    version: 1,
+    version: 2,
     wallets: [
       { id: 'w_cash', name: 'Tiền mặt', icon: '💵', initial: 0, exclude: false },
       { id: 'w_bank', name: 'Tài khoản ngân hàng', icon: '🏦', initial: 0, exclude: false }
@@ -212,8 +240,13 @@ function defaultState() {
 }
 
 function load() {
-  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.transactions)) return s; } catch (e) { }
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.transactions)) return migrate(s); } catch (e) { }
   return defaultState();
+}
+function migrate(s) {
+  // v1 → v2: thêm danh mục con mặc định
+  if (!s.version || s.version < 2) { addDefaultSubs(s); s.version = 2; }
+  return s;
 }
 let saveWarned = false;
 function save() {
@@ -223,7 +256,7 @@ function save() {
 
 let state = load();
 const now0 = new Date();
-let ui = { view: 'overview', y: now0.getFullYear(), m: now0.getMonth(), wallet: 'all', q: '', type: 'all' };
+let ui = { view: 'overview', y: now0.getFullYear(), m: now0.getMonth(), wallet: 'all', q: '', type: 'all', openCats: new Set(), openRep: new Set() };
 let charts = [];
 
 /* ---------- lookup & tính toán ---------- */
@@ -241,9 +274,47 @@ function walletDelta(tx, wid) {
   if (tx.kind === 'transfer') return tx.walletId === wid ? -tx.amount : tx.toWalletId === wid ? tx.amount : 0;
   return tx.walletId === wid ? txSign(tx) * tx.amount : 0;
 }
+/* Danh mục cha / con */
+const childrenOf = id => state.categories.filter(c => c.parentId === id);
+const rootOf = c => (c && c.parentId && catById(c.parentId)) || c;
+const familyIds = id => [id, ...childrenOf(id).map(c => c.id)];
+const catFullName = c => !c ? 'Không rõ' : c.parentId && catById(c.parentId) ? `${catById(c.parentId).name} › ${c.name}` : c.name;
+function orderedCats(type) {
+  const out = [];
+  for (const r of state.categories.filter(c => c.type === type && !(c.parentId && catById(c.parentId)))) { out.push(r); out.push(...childrenOf(r.id)); }
+  return out;
+}
+const catOptions = (type, sel) => orderedCats(type).map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${c.parentId ? '\u3000↳ ' : ''}${c.icon} ${esc(c.name)}</option>`).join('');
+/* Gom số tiền theo danh mục cha, giữ chi tiết từng danh mục con */
+function catBreakdown(txs, type) {
+  const m = {};
+  for (const t of txs) {
+    if (txType(t) !== type) continue;
+    const c = catById(t.categoryId), r = rootOf(c), rid = r?.id || t.categoryId;
+    const g = m[rid] = m[rid] || { id: rid, cat: r, total: 0, parts: {} };
+    g.total += t.amount; g.parts[t.categoryId] = (g.parts[t.categoryId] || 0) + t.amount;
+  }
+  return Object.values(m).sort((a, b) => b.total - a.total)
+    .map(g => ({ ...g, parts: Object.entries(g.parts).sort((a, b) => b[1] - a[1]) }));
+}
+
+/* Vốn đầu kỳ: số dư ban đầu của các ví, tính từ ngày bắt đầu */
+function capitalInfo() {
+  const ws = includedWallets();
+  const capital = ws.reduce((s, w) => s + (Number(w.initial) || 0), 0);
+  const dates = ws.map(w => w.startDate).filter(Boolean).sort();
+  const bal = totalBalance(null);
+  const d = Object.values(debtSummary());
+  const iOwe = d.reduce((s, p) => s + Math.max(p.owe, 0), 0), owed = d.reduce((s, p) => s + Math.max(p.owed, 0), 0);
+  const net = bal - iOwe + owed;
+  return { capital, since: dates[0] || null, bal, iOwe, owed, net, diff: net - capital, pct: capital ? (net - capital) / Math.abs(capital) * 100 : 0 };
+}
+const viDate = d => d ? d.split('-').reverse().join('/') : '';
+
 function balance(wid, upto) {
   const w = walletById(wid); if (!w) return 0;
-  let b = Number(w.initial) || 0;
+  // Vốn được coi là số dư lúc bắt đầu ngày startDate (tức cuối ngày hôm trước)
+  let b = (!upto || !w.startDate || upto >= prevDay(w.startDate)) ? (Number(w.initial) || 0) : 0;
   for (const tx of state.transactions) if (!upto || tx.date <= upto) b += walletDelta(tx, wid);
   return b;
 }
@@ -287,7 +358,7 @@ function budgetStats(b, y, m) {
   const { start, end } = range(y, m);
   const spent = state.transactions.filter(t => t.date >= start && t.date <= end && t.kind !== 'transfer'
     && catById(t.categoryId)?.type === 'expense'
-    && (b.categoryId === 'all' || t.categoryId === b.categoryId)
+    && (b.categoryId === 'all' || familyIds(b.categoryId).includes(t.categoryId))
     && (b.walletId === 'all' ? !walletById(t.walletId)?.exclude : t.walletId === b.walletId)).reduce((s, t) => s + t.amount, 0);
   const dim = daysInMonth(y, m), t = new Date();
   const isCur = t.getFullYear() === y && t.getMonth() === m;
@@ -354,8 +425,7 @@ function txForm(tx, preset = {}) {
     f.querySelector('[data-wlabel]').textContent = ty === 'transfer' ? 'Từ ví' : 'Ví';
     if (ty !== 'transfer') {
       const sel = f.elements.categoryId, cur = selCat || sel.value;
-      const cats = state.categories.filter(c => c.type === ty);
-      sel.innerHTML = cats.map(c => `<option value="${c.id}" ${c.id === cur ? 'selected' : ''}>${c.icon} ${esc(c.name)}</option>`).join('');
+      sel.innerHTML = catOptions(ty, cur);
     }
   };
   openModal(isNew ? 'Thêm giao dịch' : 'Sửa giao dịch', body, {
@@ -397,7 +467,8 @@ function txRow(tx, ctxWallet = 'all') {
     var sub = `${w?.name || '?'} → ${to?.name || '?'}`;
   } else {
     icon = c?.icon || '❔'; name = c?.name || 'Không rõ'; const s = txSign(tx); cls = s > 0 ? 'inc' : 'exp'; sign = s > 0 ? '+' : '−';
-    var sub = [tx.person && (c?.kind === 'borrow' || c?.kind === 'repay' ? 'Với ' : 'Cho ') + tx.person, tx.note, w?.name].filter(Boolean).join(' · ');
+    const parent = c?.parentId ? catById(c.parentId) : null;
+    var sub = [parent && parent.name, tx.person && (c?.kind === 'borrow' || c?.kind === 'repay' ? 'Với ' : 'Cho ') + tx.person, tx.note, w?.name].filter(Boolean).join(' · ');
   }
   return `<div class="item" data-action="edit-tx" data-id="${tx.id}"><div class="em">${icon}</div><div class="mid"><div class="t1">${esc(name)}${tx.recurringId ? ' <span class="pill">🔁</span>' : ''}</div><div class="t2">${esc(sub)}</div></div><div class="amt ${cls}">${sign}${fmt(tx.amount)}</div></div>`;
 }
@@ -407,11 +478,18 @@ const emptyBox = (msg, btn = true) => `<div class="empty"><div class="big">🗒�
 function viewOverview() {
   const txs = monthTx(ui.y, ui.m), inc = sumByType(txs, 'income'), exp = sumByType(txs, 'expense');
   const total = totalBalance(todayISO() < range(ui.y, ui.m).end ? null : range(ui.y, ui.m).end);
-  const byCat = {}; txs.filter(t => txType(t) === 'expense').forEach(t => byCat[t.categoryId] = (byCat[t.categoryId] || 0) + t.amount);
-  const top = Object.entries(byCat).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const top = catBreakdown(txs, 'expense').slice(0, 5);
   const recent = [...state.transactions].sort((a, b) => b.date.localeCompare(a.date) || 0).slice(0, 6);
   const budgets = state.budgets.slice(0, 3);
-  return `
+  const cap = capitalInfo();
+  const capCard = cap.capital ? `
+  <div class="card cap" style="margin-bottom:14px">
+    <div class="cap-main"><div class="stat"><div class="lbl">Vốn đầu kỳ${cap.since ? ' · từ ' + viDate(cap.since) : ''}</div><div class="val">${fmt(cap.capital)}</div></div>
+      <div class="stat"><div class="lbl">Tài sản ròng hiện tại</div><div class="val">${fmt(cap.net)}</div></div>
+      <div class="stat"><div class="lbl">Tăng / giảm so với vốn</div><div class="val ${cap.diff >= 0 ? 'inc' : 'exp'}">${cap.diff >= 0 ? '+' : '−'}${fmt(Math.abs(cap.diff))} <span style="font-size:14px">(${cap.diff >= 0 ? '+' : ''}${cap.pct.toFixed(1)}%)</span></div></div></div>
+    <div class="kv" style="margin-top:10px;flex-wrap:wrap"><span>Tài sản ròng = số dư các ví ${fmt(cap.bal)}${cap.owed ? ' + người khác nợ ' + fmt(cap.owed) : ''}${cap.iOwe ? ' − tôi nợ ' + fmt(cap.iOwe) : ''}</span><a class="link" data-action="capital">Sửa vốn</a></div>
+  </div>` : `<div class="card" style="margin-bottom:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap"><span style="font-size:26px">🏁</span><div style="flex:1;min-width:200px"><b>Chưa thiết lập vốn đầu kỳ</b><div class="muted" style="font-size:13px">Nhập số tiền đang có ở mỗi ví để theo dõi tài sản tăng hay giảm so với ban đầu.</div></div><button class="btn primary" data-action="capital">Thiết lập vốn</button></div>`;
+  return `${capCard}
   <div class="grid g4">
     <div class="card stat"><div class="lbl">Tổng số dư</div><div class="val">${fmt(total)}</div></div>
     <div class="card stat"><div class="lbl">Thu trong tháng</div><div class="val inc">${fmt(inc)}</div></div>
@@ -423,7 +501,7 @@ function viewOverview() {
       ${state.wallets.map(w => `<div class="item" data-action="open-wallet" data-id="${w.id}"><div class="em">${w.icon}</div><div class="mid"><div class="t1">${esc(w.name)}${w.exclude ? '<span class="pill">không tính tổng</span>' : ''}</div></div><div class="amt ${balance(w.id) < 0 ? 'exp' : ''}">${fmt(balance(w.id))}</div></div>`).join('') || '<p class="muted">Chưa có ví.</p>'}
     </div></div>
     <div class="card"><h3>Chi tiêu nhiều nhất <a href="#reports">Xem báo cáo</a></h3>
-      ${top.length ? top.map(([cid, v]) => { const c = catById(cid); return `<div style="margin-bottom:10px"><div class="kv"><span style="color:var(--text)">${c?.icon || ''} ${esc(c?.name || '?')}</span><b>${fmt(v)}</b></div><div class="bar"><i style="width:${(v / exp * 100).toFixed(1)}%;background:var(--expense)"></i></div></div>`; }).join('') : '<p class="muted">Chưa có khoản chi trong tháng.</p>'}
+      ${top.length ? top.map(g => `<div style="margin-bottom:10px"><div class="kv"><span style="color:var(--text)">${g.cat?.icon || ''} ${esc(g.cat?.name || '?')}</span><b>${fmt(g.total)}</b></div><div class="bar"><i style="width:${(g.total / exp * 100).toFixed(1)}%;background:var(--expense)"></i></div></div>`).join('') : '<p class="muted">Chưa có khoản chi trong tháng.</p>'}
     </div>
     <div class="card"><h3>Ngân sách tháng <a href="#budgets">Tất cả</a></h3>
       ${budgets.length ? budgets.map(b => budgetMini(b)).join('') : '<p class="muted">Chưa đặt ngân sách. <a href="#budgets" style="color:var(--accent)">Tạo ngân sách</a></p>'}
@@ -448,7 +526,7 @@ function viewTransactions() {
   const totalOut = txs.reduce((s, t) => s + Math.max(0, -(ui.wallet === 'all' ? (t.kind === 'transfer' ? 0 : txSign(t) * t.amount) : walletDelta(t, ui.wallet))), 0);
   if (ui.type !== 'all') txs = txs.filter(t => txType(t) === ui.type);
   const q = ui.q.trim().toLowerCase();
-  if (q) txs = txs.filter(t => [t.note, t.person, catById(t.categoryId)?.name, walletById(t.walletId)?.name].join(' ').toLowerCase().includes(q));
+  if (q) txs = txs.filter(t => [t.note, t.person, catFullName(catById(t.categoryId)), walletById(t.walletId)?.name].join(' ').toLowerCase().includes(q));
   const groups = {}; txs.forEach(t => (groups[t.date] = groups[t.date] || []).push(t));
   const days = Object.keys(groups).sort().reverse();
   return `
@@ -492,7 +570,8 @@ function viewBudgets() {
 function budgetForm(b) {
   const isNew = !b, x = b || { categoryId: 'all', walletId: 'all', amount: 0 };
   openModal(isNew ? 'Tạo ngân sách' : 'Sửa ngân sách', `
-    <label class="field"><span>Danh mục</span><select name="categoryId"><option value="all">🧾 Tất cả khoản chi</option>${state.categories.filter(c => c.type === 'expense').map(c => `<option value="${c.id}" ${c.id === x.categoryId ? 'selected' : ''}>${c.icon} ${esc(c.name)}</option>`).join('')}</select></label>
+    <label class="field"><span>Danh mục</span><select name="categoryId"><option value="all">🧾 Tất cả khoản chi</option>${catOptions('expense', x.categoryId)}</select></label>
+    <p class="muted" style="font-size:12px;margin:-6px 0 12px">Ngân sách cho danh mục cha tính cả các danh mục con.</p>
     <label class="field"><span>Áp dụng cho ví</span><select name="walletId">${walletOpts(x.walletId, true)}</select></label>
     <label class="field"><span>Hạn mức mỗi tháng (₫)</span><input class="money big" name="amount" inputmode="numeric" value="${moneyVal(x.amount)}" autofocus></label>`, {
     onMount: f => { f.elements.walletId.value = x.walletId; },
@@ -541,9 +620,14 @@ function viewDebts() {
 function viewReports() {
   const txs = monthTx(ui.y, ui.m), inc = sumByType(txs, 'income'), exp = sumByType(txs, 'expense');
   const { start, end } = range(ui.y, ui.m);
-  const breakdown = type => { const m = {}; txs.filter(t => txType(t) === type).forEach(t => m[t.categoryId] = (m[t.categoryId] || 0) + t.amount); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
-  const be = breakdown('expense'), bi = breakdown('income');
-  const legend = (arr, total) => arr.map(([cid, v], i) => { const c = catById(cid); return `<div class="item"><span style="width:10px;height:10px;border-radius:3px;background:${PALETTE[i % PALETTE.length]};flex:none"></span><div class="mid"><div class="t1">${c?.icon || ''} ${esc(c?.name || '?')}</div></div><div class="amt">${fmt(v)} <span class="muted" style="font-weight:400">${(v / total * 100).toFixed(1)}%</span></div></div>`; }).join('');
+  const be = catBreakdown(txs, 'expense'), bi = catBreakdown(txs, 'income');
+  // Mỗi danh mục cha một dòng; bấm vào để mở / đóng chi tiết danh mục con
+  const legend = (arr, total) => arr.map((g, i) => {
+    const hasSub = g.parts.some(([cid]) => cid !== g.id), open = ui.openRep.has(g.id);
+    const head = `<div class="item ${hasSub ? '' : 'static'}" ${hasSub ? `data-action="toggle-rep" data-id="${g.id}" aria-expanded="${open}"` : ''}><span class="caret">${hasSub ? (open ? '▾' : '▸') : ''}</span><span style="width:10px;height:10px;border-radius:3px;background:${PALETTE[i % PALETTE.length]};flex:none"></span><div class="mid"><div class="t1">${g.cat?.icon || ''} ${esc(g.cat?.name || '?')}${hasSub ? `<span class="pill">${g.parts.length} mục</span>` : ''}</div></div><div class="amt">${fmt(g.total)} <span class="muted" style="font-weight:400">${(g.total / total * 100).toFixed(1)}%</span></div></div>`;
+    const subs = hasSub && open ? g.parts.map(([cid, v]) => { const c = catById(cid); return `<div class="item child static"><div class="mid"><div class="t1" style="font-weight:500">${c?.icon || ''} ${esc(cid === g.id ? (c?.name || '?') + ' (chung)' : c?.name || '?')}</div></div><div class="amt" style="font-weight:500">${fmt(v)} <span class="muted" style="font-weight:400">${(v / g.total * 100).toFixed(0)}%</span></div></div>`; }).join('') : '';
+    return head + subs;
+  }).join('');
   const days = daysInMonth(ui.y, ui.m), t = new Date();
   const elapsed = (t.getFullYear() === ui.y && t.getMonth() === ui.m) ? t.getDate() : days;
   return `<div class="grid g4">
@@ -565,9 +649,8 @@ function drawReportCharts() {
   const txs = monthTx(ui.y, ui.m);
   const donut = (id, type) => {
     const el = document.getElementById(id); if (!el) return;
-    const m = {}; txs.filter(t => txType(t) === type).forEach(t => m[t.categoryId] = (m[t.categoryId] || 0) + t.amount);
-    const arr = Object.entries(m).sort((a, b) => b[1] - a[1]);
-    charts.push(new Chart(el, { type: 'doughnut', data: { labels: arr.map(([c]) => catById(c)?.name || '?'), datasets: [{ data: arr.map(a => a[1]), backgroundColor: arr.map((_, i) => PALETTE[i % PALETTE.length]), borderColor: cssVar('--surface'), borderWidth: 2 }] },
+    const arr = catBreakdown(txs, type);
+    charts.push(new Chart(el, { type: 'doughnut', data: { labels: arr.map(g => g.cat?.name || '?'), datasets: [{ data: arr.map(g => g.total), backgroundColor: arr.map((_, i) => PALETTE[i % PALETTE.length]), borderColor: cssVar('--surface'), borderWidth: 2 }] },
       options: { maintainAspectRatio: false, cutout: '62%', plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => ` ${c.label}: ${fmt(c.raw)}` } } } } }));
   };
   donut('chExp', 'expense'); donut('chInc', 'income');
@@ -580,10 +663,27 @@ function drawReportCharts() {
 
 /* ---------- VIEW: Cài đặt ---------- */
 function viewSettings() {
-  const catGroup = type => `<div class="section-t">${TYPE_LABEL[type]}</div><div class="list">${state.categories.filter(c => c.type === type).map(c => `<div class="item" data-action="edit-cat" data-id="${c.id}"><div class="em">${c.icon}</div><div class="mid"><div class="t1">${esc(c.name)}${c.kind ? '<span class="pill">mặc định</span>' : ''}</div></div><div class="muted">${state.transactions.filter(t => t.categoryId === c.id).length} GD</div></div>`).join('')}</div>`;
+  const count = {}; state.transactions.forEach(t => { if (t.categoryId) count[t.categoryId] = (count[t.categoryId] || 0) + 1; });
+  // Cây danh mục: danh mục cha có nút ▸ / ▾ để mở / đóng danh mục con
+  const catGroup = type => {
+    const roots = state.categories.filter(c => c.type === type && !(c.parentId && catById(c.parentId)));
+    return `<div class="section-t">${TYPE_LABEL[type]}</div><div class="list">${roots.map(c => {
+      const kids = childrenOf(c.id), open = ui.openCats.has(c.id), n = familyIds(c.id).reduce((s, id) => s + (count[id] || 0), 0);
+      const head = `<div class="item" data-action="edit-cat" data-id="${c.id}">
+        <button class="caret-btn" ${kids.length ? `data-action="toggle-cat" data-id="${c.id}" aria-expanded="${open}" aria-label="${open ? 'Đóng' : 'Mở'} danh mục con"` : 'disabled aria-hidden="true"'}>${kids.length ? (open ? '▾' : '▸') : ''}</button>
+        <div class="em">${c.icon}</div><div class="mid"><div class="t1">${esc(c.name)}${c.kind ? '<span class="pill">mặc định</span>' : ''}</div><div class="t2">${kids.length ? kids.length + ' mục con · ' : ''}${n} giao dịch</div></div>
+        ${c.kind ? '' : `<button class="btn sm" data-action="new-subcat" data-id="${c.id}" title="Thêm danh mục con vào ${esc(c.name)}">+ Mục con</button>`}</div>`;
+      const subs = open ? kids.map(k => `<div class="item child" data-action="edit-cat" data-id="${k.id}"><div class="em sm">${k.icon}</div><div class="mid"><div class="t1">${esc(k.name)}</div><div class="t2">${count[k.id] || 0} giao dịch</div></div></div>`).join('') : '';
+      return head + subs;
+    }).join('')}</div>`;
+  };
+  const cap = capitalInfo();
   return `<div class="grid g2">
   <div>
-    <div class="card"><h3>Ví <a data-action="new-wallet">+ Thêm ví</a></h3><div class="list">${state.wallets.map(w => `<div class="item" data-action="edit-wallet" data-id="${w.id}"><div class="em">${w.icon}</div><div class="mid"><div class="t1">${esc(w.name)}</div><div class="t2">Ban đầu: ${fmt(w.initial)}${w.exclude ? ' · không tính vào tổng' : ''}</div></div><div class="amt">${fmt(balance(w.id))}</div></div>`).join('') || '<p class="muted">Chưa có ví.</p>'}</div></div>
+    <div class="card"><h3>Vốn đầu kỳ <a data-action="capital">Thiết lập</a></h3>
+      ${cap.capital ? `<div class="kv"><span>Tổng vốn${cap.since ? ' (từ ' + viDate(cap.since) + ')' : ''}</span><b>${fmt(cap.capital)}</b></div><div class="kv" style="margin-top:6px"><span>Tài sản ròng hiện tại</span><b>${fmt(cap.net)}</b></div><div class="kv" style="margin-top:6px"><span>Tăng / giảm</span><b class="${cap.diff >= 0 ? 'inc' : 'exp'}">${cap.diff >= 0 ? '+' : '−'}${fmt(Math.abs(cap.diff))} (${cap.diff >= 0 ? '+' : ''}${cap.pct.toFixed(1)}%)</b></div>` : '<p class="muted" style="margin:0">Chưa thiết lập. Nhập số tiền bạn đang có ở mỗi ví để làm mốc so sánh.</p>'}
+    </div>
+    <div class="card" style="margin-top:14px"><h3>Ví <a data-action="new-wallet">+ Thêm ví</a></h3><div class="list">${state.wallets.map(w => `<div class="item" data-action="edit-wallet" data-id="${w.id}"><div class="em">${w.icon}</div><div class="mid"><div class="t1">${esc(w.name)}</div><div class="t2">Vốn đầu kỳ: ${fmt(w.initial)}${w.startDate ? ' · từ ' + viDate(w.startDate) : ''}${w.exclude ? ' · không tính vào tổng' : ''}</div></div><div class="amt">${fmt(balance(w.id))}</div></div>`).join('') || '<p class="muted">Chưa có ví.</p>'}</div></div>
     <div class="card" style="margin-top:14px"><h3>Giao dịch định kỳ</h3><div class="list">${state.recurring.map(r => { const c = catById(r.tpl.categoryId); return `<div class="item" style="cursor:default"><div class="em">${r.tpl.kind === 'transfer' ? '🔄' : c?.icon || '❔'}</div><div class="mid"><div class="t1">${esc(r.tpl.kind === 'transfer' ? 'Chuyển khoản' : c?.name || '?')} · ${fmt(r.tpl.amount)}</div><div class="t2">${FREQ[r.freq]} · ${r.active ? 'Lần tới: ' + r.next.split('-').reverse().join('/') : 'Đang tạm dừng'}</div></div><button class="btn sm" data-action="toggle-rec" data-id="${r.id}">${r.active ? 'Dừng' : 'Bật'}</button><button class="btn sm danger" data-action="del-rec" data-id="${r.id}">Xóa</button></div>`; }).join('') || '<p class="muted">Chọn “Lặp lại” khi thêm giao dịch để tạo lịch định kỳ (lương, tiền nhà, hóa đơn…).</p>'}</div></div>
     ${installCard()}
     <div class="card" style="margin-top:14px"><h3>Dữ liệu & giao diện</h3>
@@ -598,7 +698,7 @@ function viewSettings() {
       <p class="muted" style="font-size:13px;margin-bottom:0">Dữ liệu chỉ lưu trên trình duyệt này. Hãy sao lưu định kỳ.</p>
     </div>
   </div>
-  <div class="card"><h3>Danh mục <a data-action="new-cat">+ Thêm danh mục</a></h3>${catGroup('expense')}${catGroup('income')}${catGroup('debt')}</div>
+  <div class="card"><h3>Danh mục <span style="display:flex;gap:12px"><a data-action="toggle-all-cats">${ui.openCats.size ? 'Thu gọn tất cả' : 'Mở tất cả'}</a><a data-action="new-cat">+ Thêm danh mục</a></span></h3>${catGroup('expense')}${catGroup('income')}${catGroup('debt')}</div>
   </div>`;
 }
 /* ---------- PWA: cài đặt app ---------- */
@@ -626,13 +726,14 @@ function walletForm(w) {
   openModal(isNew ? 'Thêm ví' : 'Sửa ví', `
     <div class="row2" style="grid-template-columns:80px 1fr"><label class="field"><span>Biểu tượng</span><input name="icon" maxlength="4" value="${esc(x.icon)}" style="text-align:center;font-size:20px"></label>
     <label class="field"><span>Tên ví</span><input name="name" maxlength="40" value="${esc(x.name)}" autofocus placeholder="VD: Ví MoMo, Thẻ tín dụng"></label></div>
-    <label class="field"><span>Số dư ban đầu (₫)</span><input class="money" name="initial" inputmode="numeric" value="${moneyVal(Math.abs(x.initial))}"></label>
+    <div class="row2"><label class="field"><span>Vốn đầu kỳ / số dư ban đầu (₫)</span><input class="money" name="initial" inputmode="numeric" value="${moneyVal(Math.abs(x.initial))}"></label>
+    <label class="field"><span>Tính từ ngày</span><input type="date" name="startDate" value="${x.startDate || ''}"></label></div>
     <label class="check"><input type="checkbox" name="negative" ${x.initial < 0 ? 'checked' : ''}> Số dư âm (ví nợ / thẻ tín dụng)</label>
     <label class="check"><input type="checkbox" name="exclude" ${x.exclude ? 'checked' : ''}> Không tính vào tổng số dư & báo cáo</label>`, {
     onSubmit: f => {
       const E = f.elements, name = E.name.value.trim(); if (!name) return 'Vui lòng nhập tên ví.';
       const initial = parseMoney(E.initial.value) * (E.negative.checked ? -1 : 1);
-      const obj = { id: w?.id || uid(), name, icon: E.icon.value.trim() || '👛', initial, exclude: E.exclude.checked };
+      const obj = { id: w?.id || uid(), name, icon: E.icon.value.trim() || '👛', initial, startDate: E.startDate.value || null, exclude: E.exclude.checked };
       if (isNew) state.wallets.push(obj); else Object.assign(w, obj);
       save(); render(); toast('Đã lưu ví');
     },
@@ -647,20 +748,56 @@ function walletForm(w) {
     }
   });
 }
-function catForm(c) {
-  const isNew = !c, x = c || { name: '', icon: '🏷️', type: 'expense' };
-  openModal(isNew ? 'Thêm danh mục' : 'Sửa danh mục', `
+/* Thiết lập vốn đầu kỳ cho tất cả ví cùng lúc */
+function capitalForm() {
+  if (!state.wallets.length) { toast('Hãy tạo ít nhất một ví trước.'); return; }
+  const since = state.wallets.map(w => w.startDate).filter(Boolean).sort()[0] || range(ui.y, ui.m).start;
+  const sign = w => w.initial < 0 ? -1 : 1; // ví nợ / thẻ tín dụng giữ số âm
+  const total = f => state.wallets.filter(w => !w.exclude).reduce((s, w) => s + sign(w) * parseMoney(f.elements['cap_' + w.id].value), 0);
+  openModal('Thiết lập vốn đầu kỳ', `
+    <p class="muted" style="margin-top:0;font-size:13px">Nhập số tiền bạn đang có ở mỗi ví vào <b>đầu ngày bắt đầu</b>. Đây là mốc để so sánh tài sản tăng hay giảm. Giao dịch từ ngày này trở đi sẽ được cộng / trừ vào vốn.</p>
+    <label class="field"><span>Ngày bắt đầu</span><input type="date" name="startDate" value="${since}"></label>
+    ${state.wallets.map(w => `<label class="field"><span>${w.icon} ${esc(w.name)}${w.exclude ? ' (không tính tổng)' : ''}${w.initial < 0 ? ' (số dư âm)' : ''}</span><input class="money" name="cap_${w.id}" inputmode="numeric" value="${moneyVal(Math.abs(w.initial))}" placeholder="0"></label>`).join('')}
+    <div class="kv" style="font-size:15px;margin-bottom:6px"><span>Tổng vốn đầu kỳ</span><b data-captotal>0 ₫</b></div>`, {
+    submitText: 'Lưu vốn',
+    onMount: f => { const upd = () => f.querySelector('[data-captotal]').textContent = fmt(total(f)); upd(); f.addEventListener('input', upd); },
+    onSubmit: f => {
+      const d = f.elements.startDate.value; if (!d) return 'Vui lòng chọn ngày bắt đầu.';
+      state.wallets.forEach(w => { w.initial = sign(w) * parseMoney(f.elements['cap_' + w.id].value); w.startDate = d; });
+      save(); render(); toast('Đã lưu vốn đầu kỳ');
+    }
+  });
+}
+function catForm(c, preset = {}) {
+  const isNew = !c, x = c || { name: '', icon: '🏷️', type: 'expense', parentId: null, ...preset };
+  const kids = c ? childrenOf(c.id) : [];
+  // Danh mục cha hợp lệ: cùng loại, không phải mục con, không phải chính nó, không phải vay/nợ
+  const parentOpts = (type, sel) => `<option value="">— Không có (là danh mục cha) —</option>` + state.categories
+    .filter(p => p.type === type && !p.kind && !(p.parentId && catById(p.parentId)) && p.id !== c?.id)
+    .map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${p.icon} ${esc(p.name)}</option>`).join('');
+  openModal(isNew ? (x.parentId ? 'Thêm danh mục con' : 'Thêm danh mục') : 'Sửa danh mục', `
     <div class="row2" style="grid-template-columns:80px 1fr"><label class="field"><span>Biểu tượng</span><input name="icon" maxlength="4" value="${esc(x.icon)}" style="text-align:center;font-size:20px"></label>
     <label class="field"><span>Tên danh mục</span><input name="name" maxlength="40" value="${esc(x.name)}" autofocus></label></div>
-    ${x.kind ? '<p class="muted" style="font-size:13px">Danh mục vay / nợ mặc định — chỉ đổi được tên và biểu tượng.</p>' : `<label class="field"><span>Loại</span><select name="type"><option value="expense" ${x.type === 'expense' ? 'selected' : ''}>Khoản chi</option><option value="income" ${x.type === 'income' ? 'selected' : ''}>Khoản thu</option></select></label>`}`, {
+    ${x.kind ? '<p class="muted" style="font-size:13px">Danh mục vay / nợ mặc định — chỉ đổi được tên và biểu tượng.</p>' : `
+    <label class="field"><span>Loại</span><select name="type"><option value="expense" ${x.type === 'expense' ? 'selected' : ''}>Khoản chi</option><option value="income" ${x.type === 'income' ? 'selected' : ''}>Khoản thu</option></select></label>
+    <label class="field"><span>Thuộc danh mục cha</span><select name="parentId" ${kids.length ? 'disabled' : ''}>${parentOpts(x.type, x.parentId)}</select></label>
+    ${kids.length ? `<p class="muted" style="font-size:13px;margin-top:-6px">Danh mục này đang có ${kids.length} mục con (${kids.map(k => esc(k.name)).join(', ')}) nên không thể làm mục con. Đổi loại sẽ đổi luôn các mục con.</p>` : ''}`}`, {
+    onChange: (f, e) => { if (e.target.name === 'type' && f.elements.parentId) f.elements.parentId.innerHTML = parentOpts(e.target.value, ''); },
     onSubmit: f => {
       const E = f.elements, name = E.name.value.trim(); if (!name) return 'Vui lòng nhập tên.';
       const obj = { name, icon: E.icon.value.trim() || '🏷️' };
-      if (!x.kind) obj.type = E.type.value;
-      if (isNew) state.categories.push({ id: uid(), ...obj }); else Object.assign(c, obj);
+      if (!x.kind) {
+        obj.type = E.type.value;
+        obj.parentId = kids.length ? null : (E.parentId.value || null);
+        if (obj.parentId) obj.type = catById(obj.parentId).type;
+      }
+      if (isNew) state.categories.push({ id: uid(), ...obj });
+      else { Object.assign(c, obj); kids.forEach(k => k.type = c.type); }
+      if (obj.parentId) ui.openCats.add(obj.parentId);
       save(); render(); toast('Đã lưu danh mục');
     },
     onDelete: (isNew || x.kind) ? null : () => {
+      if (kids.length) { toast(`Không thể xóa: hãy xóa hoặc chuyển ${kids.length} danh mục con trước.`); return; }
       const n = state.transactions.filter(t => t.categoryId === c.id).length;
       if (n) { toast(`Không thể xóa: danh mục đang có ${n} giao dịch.`); return; }
       state.categories = state.categories.filter(o => o.id !== c.id); state.budgets = state.budgets.filter(b => b.categoryId !== c.id);
@@ -676,7 +813,7 @@ function exportCSV() {
   const rows = [['Ngày', 'Loại', 'Danh mục', 'Số tiền', 'Ví', 'Đến ví', 'Người', 'Ghi chú']];
   [...state.transactions].sort((a, b) => a.date.localeCompare(b.date)).forEach(t => {
     const ty = txType(t);
-    rows.push([t.date, ty === 'transfer' ? 'Chuyển khoản' : TYPE_LABEL[ty], catById(t.categoryId)?.name || '', t.kind === 'transfer' ? t.amount : txSign(t) * t.amount, walletById(t.walletId)?.name || '', walletById(t.toWalletId)?.name || '', t.person || '', t.note || '']);
+    rows.push([t.date, ty === 'transfer' ? 'Chuyển khoản' : TYPE_LABEL[ty], t.categoryId ? catFullName(catById(t.categoryId)) : '', t.kind === 'transfer' ? t.amount : txSign(t) * t.amount, walletById(t.walletId)?.name || '', walletById(t.toWalletId)?.name || '', t.person || '', t.note || '']);
   });
   download(`so-thu-chi-${todayISO()}.csv`, '﻿' + rows.map(r => r.map(q).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
 }
@@ -685,19 +822,23 @@ function demoData() {
   if (!state.wallets.length) state.wallets = defaultState().wallets;
   const cash = state.wallets[0], bank = state.wallets[1] || state.wallets[0];
   if (!cash.initial) cash.initial = 2000000; if (bank !== cash && !bank.initial) bank.initial = 15000000;
+  const start = iso(new Date(new Date().getFullYear(), new Date().getMonth() - 3, 1));
+  [cash, bank].forEach(w => { if (!w.startDate) w.startDate = start; });
   const now = new Date(), byName = n => state.categories.find(c => c.name === n)?.id || catByKind(n)?.id;
   const add = (day, mOff, cat, amount, w, note = '', person = '') => { const d = new Date(now.getFullYear(), now.getMonth() - mOff, day); if (d > now || !byName(cat)) return; state.transactions.push({ id: uid(), kind: 'normal', amount, categoryId: byName(cat), walletId: w.id, toWalletId: null, date: iso(d), note, person }); };
   const r = (a, b) => Math.round((a + Math.random() * (b - a)) / 1000) * 1000;
   for (let m = 0; m < 4; m++) {
-    add(5, m, 'Lương', 18000000, bank, 'Lương tháng');
+    add(5, m, 'Lương chính', 18000000, bank, 'Lương tháng');
+    if (m % 2 === 0) add(22, m, 'Làm thêm', r(1500000, 3000000), bank, 'Dự án ngoài giờ');
     const wd = new Date(now.getFullYear(), now.getMonth() - m, 6);
-    if (bank !== cash && wd <= now) state.transactions.push({ id: uid(), kind: 'transfer', amount: 4000000, categoryId: null, walletId: bank.id, toWalletId: cash.id, date: iso(wd), note: 'Rút ATM', person: '' });
-    for (let d = 1; d <= 28; d++) if (Math.random() < .7) add(d, m, 'Ăn uống', r(30000, 180000), cash, ['Bún bò', 'Cơm trưa', 'Cà phê', 'Phở', 'Trà sữa'][d % 5]);
-    add(8, m, 'Hóa đơn & Tiện ích', r(900000, 1500000), bank, 'Điện, nước, internet');
+    if (bank !== cash && wd <= now) state.transactions.push({ id: uid(), kind: 'transfer', amount: 5000000, categoryId: null, walletId: bank.id, toWalletId: cash.id, date: iso(wd), note: 'Rút ATM', person: '' });
+    const foods = [['Ăn uống', 'Cơm trưa'], ['Cà phê', 'Cà phê sáng'], ['Ăn uống', 'Bún bò'], ['Đi chợ / Siêu thị', 'Đi chợ'], ['Nhà hàng', 'Ăn tối cùng bạn']];
+    for (let d = 1; d <= 28; d++) if (Math.random() < .7) { const [fc, fn] = foods[d % 5]; add(d, m, fc, fc === 'Nhà hàng' ? r(250000, 600000) : r(30000, 180000), cash, fn); }
+    add(8, m, 'Điện', r(600000, 1000000), bank, 'Tiền điện'); add(8, m, 'Nước', r(100000, 200000), bank, 'Tiền nước'); add(9, m, 'Internet', 250000, bank, 'Cáp quang');
     add(1, m, 'Nhà cửa', 5000000, bank, 'Tiền thuê nhà');
-    for (let d = 3; d <= 27; d += 6) add(d, m, 'Di chuyển', r(50000, 200000), cash, 'Xăng / Grab');
-    add(12, m, 'Mua sắm', r(300000, 1500000), bank); add(20, m, 'Giải trí', r(150000, 600000), cash, 'Xem phim');
-    if (m % 2 === 0) add(25, m, 'Sức khỏe', r(100000, 500000), cash);
+    for (let d = 3; d <= 27; d += 6) add(d, m, d % 2 ? 'Xăng xe' : 'Taxi / Grab', r(50000, 200000), cash);
+    add(12, m, m % 2 ? 'Quần áo' : 'Mua sắm', r(300000, 1500000), bank); add(20, m, 'Giải trí', r(150000, 600000), cash, 'Xem phim');
+    if (m % 2 === 0) add(25, m, 'Thuốc', r(100000, 500000), cash);
     if (m === 1) add(15, m, 'Thưởng', 3000000, bank, 'Thưởng dự án');
   }
   add(2, 2, 'borrow', 5000000, bank, 'Mượn sửa xe', 'Anh Minh'); add(10, 1, 'repay', 2000000, bank, '', 'Anh Minh');
@@ -734,6 +875,11 @@ const actions = {
   'edit-wallet': id => walletForm(walletById(id)),
   'open-wallet': id => { ui.wallet = id; location.hash = 'transactions'; },
   'new-cat': () => catForm(null),
+  'new-subcat': id => { const p = catById(id); if (p) catForm(null, { type: p.type, parentId: p.id }); },
+  'toggle-cat': id => { ui.openCats.has(id) ? ui.openCats.delete(id) : ui.openCats.add(id); render(); },
+  'toggle-all-cats': () => { if (ui.openCats.size) ui.openCats.clear(); else state.categories.forEach(c => { if (childrenOf(c.id).length) ui.openCats.add(c.id); }); render(); },
+  'toggle-rep': id => { ui.openRep.has(id) ? ui.openRep.delete(id) : ui.openRep.add(id); render(); },
+  'capital': () => capitalForm(),
   'edit-cat': id => catForm(catById(id)),
   'new-budget': () => { if (!state.categories.some(c => c.type === 'expense')) return toast('Chưa có danh mục chi.'); budgetForm(null); },
   'edit-budget': id => budgetForm(state.budgets.find(b => b.id === id)),
